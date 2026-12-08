@@ -14,7 +14,19 @@ jobs:
           python-version: '3.10'
       - name: Export and resume logic
         working-directory: exporter
-        run: python -m unittest test_export_layers test_export_options test_manual test_delivery test_colours test_updater
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $testLog = Join-Path $env:RUNNER_TEMP 'export-tests.log'
+          python -m unittest test_export_layers test_export_options test_manual test_delivery test_colours test_updater *> $testLog
+          $testExit = $LASTEXITCODE
+          Get-Content -LiteralPath $testLog
+          if ($testExit -ne 0) {
+            $diagnostic = (Get-Content -LiteralPath $testLog -Tail 100) -join "`n"
+            $diagnostic = $diagnostic.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Export test details::$diagnostic"
+          }
+          exit $testExit
       - name: Installer and uninstaller logic
         working-directory: packaging
         run: python -m unittest test_setup_steps test_uninstall test_component_cleanup
