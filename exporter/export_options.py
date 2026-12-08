@@ -116,8 +116,9 @@ def plan(info, output, options=None, *, check_paths=True):
         raise ValueError("Use a shorter folder prefix without filename punctuation or trailing spaces/dots.")
     if prefix and folder_names([prefix])[0] != prefix:
         raise ValueError("Use a shorter shot name without filename punctuation or trailing spaces/dots.")
+    requested_ids = None if options.layer_ids is None else set(options.layer_ids)
     layers = [dict(layer) for layer in info["layers"]
-              if not layer.get("is_folder", False) and (options.layer_ids is None or layer["id"] in options.layer_ids)]
+              if not layer.get("is_folder", False) and (requested_ids is None or layer["id"] in requested_ids)]
     if not layers or (options.layer_ids is not None and set(options.layer_ids) != {x['id'] for x in layers}):
         raise ValueError("Select at least one available layer.")
     notices = []
@@ -165,9 +166,10 @@ def plan(info, output, options=None, *, check_paths=True):
     result = dict(options=asdict(opts), layers=layers, total=len(layers) * (last-first+1), notices=notices)
     for layer in (layers if check_paths else ()):
         path = frame_path(output, layer, last, result["options"])
-        if len(str(path.resolve())) >= 250:
+        length = len(str(path.resolve()))
+        if length >= 250:
             raise ValueError("The output path is too long. Choose a shorter folder or shot name.")
-        if len(str(path.resolve())) >= 220:
+        if length >= 220:
             notices.append("Output paths are close to the Windows length limit.")
     return result
 
@@ -188,26 +190,28 @@ def sequence_conflicts(output, task):
     output = Path(output)
     if not output.exists():
         return []
-    root_files = [p for p in output.iterdir() if p.is_file()]
+    children = list(output.iterdir())
+    root_files = [p for p in children if p.is_file()]
+    children_by_name = {}
+    for child in children:
+        children_by_name.setdefault(child.name.casefold(), []).append(child)
     conflicts = []
     prefix = task["options"]["prefix"]
     for layer in task["layers"]:
         files = list(root_files)
+        matching_children = children_by_name.get(layer["folder"].casefold(), [])
         if task["options"]["layer_folders"]:
-            for child in output.iterdir():
-                if (child.name.casefold() == layer["folder"].casefold() and child.is_dir()
+            for child in matching_children:
+                if (child.is_dir()
                         and not child.is_symlink() and child.resolve().parent == output.resolve()):
                     files.extend(p for p in child.iterdir() if p.is_file())
         stem = (prefix + "_" if prefix else "") + layer.get("filename", layer["folder"])
         pattern = re.compile(re.escape(stem) + r"_\d+\.(png|jpg|jpeg|tiff?|tga|bmp)$", re.I)
-        folder_exists = task["options"]["layer_folders"] and any(
-            p.name.casefold() == layer["folder"].casefold() and not p.is_dir() for p in output.iterdir())
+        blocking_files = [p for p in matching_children if not p.is_dir()] if task["options"]["layer_folders"] else []
         matches = [path for path in files if pattern.fullmatch(path.name)]
-        if folder_exists or matches:
+        if blocking_files or matches:
             conflicts.extend(matches)
-            if folder_exists:
-                conflicts.append(next(p for p in output.iterdir()
-                                      if p.name.casefold() == layer["folder"].casefold() and not p.is_dir()))
+            conflicts.extend(blocking_files)
     return list(dict.fromkeys(conflicts))
 
 
@@ -267,7 +271,7 @@ def write_settings(values):
 
 def atomic_json(path, data, *, hidden=False):
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    temporary.write_text(json.dumps(data, indent=None if hidden else 2, ensure_ascii=False), encoding="utf-8")
     if os.name == "nt" and (hidden or path.exists()):
         import ctypes
         from ctypes import wintypes

@@ -112,7 +112,10 @@ class TVPaint:
         project = g.tv_project_info(project_id)
         self.scene_layer_ids = [layer["id"] for layer in layers]
         self.folder_ids = {layer["id"] for layer in layers if layer["is_folder"]}
+        self.layer_visibility = {layer["id"]: layer["visible"] for layer in layers}
         self.frame_offset = project.start_frame
+        # Bound scratch images by their uncompressed size, including large scenes.
+        self._batch_limit = max(1, min(8, (32 * 1024 * 1024) // (project.width * project.height * 4)))
         return dict(version=list(g.tv_version()), project_id=project_id, clip_id=clip_id,
                     project_path=str(project.path), width=project.width, height=project.height,
                     fps=project.frame_rate, clip_name=g.tv_clip_name_get(clip_id),
@@ -143,30 +146,77 @@ class TVPaint:
             state["background_description"] = "None (transparent)"
         self.send("tv_SaveMode", IMAGE_FORMATS[self.image_format][0])
         self.send("tv_AlphaSaveMode", "noalpha" if options.get("background", False) else "nopremultiply")
+        self._export_active = True
+        self._last_export_frame = options.get("last")
+        self._render_batch_size = min(2, getattr(self, "_batch_limit", 1))
+        self._rendered_frames = {}
 
     def activate(self, layer):
+        self._rendered_frames = {}
         self.g.tv_layer_set(layer["id"])
         if "source_ids" in layer:
+            visible_ids = set(layer["source_ids"]) | getattr(self, "folder_ids", set())
             for layer_id in self.scene_layer_ids:
-                self.g.tv_layer_display_set(layer_id, layer_id in layer["source_ids"] or layer_id in getattr(self, "folder_ids", set()))
+                self.set_visibility(layer_id, layer_id in visible_ids)
         else:
             for folder_id in getattr(self, "folder_ids", set()):
-                self.g.tv_layer_display_set(folder_id, True)
-            self.g.tv_layer_display_set(layer["id"], True)
+                self.set_visibility(folder_id, True)
+            self.set_visibility(layer["id"], True)
+
+    def set_visibility(self, layer_id, visible):
+        if not hasattr(self, "layer_visibility"):
+            self.layer_visibility = {}
+        if self.layer_visibility.get(layer_id) != visible:
+            self.g.tv_layer_display_set(layer_id, visible)
+            self.layer_visibility[layer_id] = visible
 
     def render(self, frame, path):
-        self.g.tv_layer_image(frame - getattr(self, "frame_offset", 0))
         # Quoted SDK filenames fail on TVPaint 11. Use an ASCII temporary name,
         # then move it with Python so final paths may contain spaces/Unicode.
-        with tempfile.TemporaryDirectory(prefix="tvpexport_") as directory:
-            staging = Path(directory)
-            sdk_folder = transport_path(staging)
-            image_format = getattr(self, "image_format", "PNG")
-            filename = "frame." + IMAGE_FORMATS[image_format][1]
-            self.send("tv_SaveDisplay", sdk_folder + "/" + filename, handle_string=False)
-            source = staging / filename
-            check_image(source, image_format)
-            shutil.move(str(source), str(path))
+        if not getattr(self, "_export_active", False):
+            self.g.tv_layer_image(frame - getattr(self, "frame_offset", 0))
+            with tempfile.TemporaryDirectory(prefix="tvpexport_") as directory:
+                self.save_frame(path, Path(directory), transport_path(Path(directory)))
+            return
+        if getattr(self, "_render_directory", None) is None:
+            self._render_directory = tempfile.TemporaryDirectory(prefix="tvpexport_")
+            self._render_folder = Path(self._render_directory.name)
+            self._sdk_folder = transport_path(self._render_folder)
+        if self._last_export_frame is None:
+            self.g.tv_layer_image(frame - getattr(self, "frame_offset", 0))
+            self.save_frame(path, self._render_folder, self._sdk_folder)
+            return
+        if frame not in self._rendered_frames:
+            # Native sequence output avoids a separate round trip to select each
+            # frame. Small adaptive batches bound cancellation latency and disk use.
+            for source in self._render_folder.iterdir():
+                source.unlink()
+            self._rendered_frames.clear()
+            last = min(frame + self._render_batch_size - 1, self._last_export_frame)
+            offset = getattr(self, "frame_offset", 0)
+            extension = IMAGE_FORMATS[self.image_format][1]
+            started = time.monotonic()
+            self.send("tv_SaveSequence", self._sdk_folder + "/frame000000." + extension,
+                      frame - offset, last - offset, handle_string=False)
+            for number, source_frame in enumerate(range(frame, last + 1)):
+                source = self._render_folder / f"frame{number:06d}.{extension}"
+                check_image(source, self.image_format)
+                self._rendered_frames[source_frame] = source
+            seconds_per_frame = (time.monotonic() - started) / (last - frame + 1)
+            self._render_batch_size = max(1, min(getattr(self, "_batch_limit", 1),
+                                                 int(0.25 / max(seconds_per_frame, 0.001))))
+        source = self._rendered_frames.pop(frame)
+        shutil.move(str(source), str(path))
+
+    def save_frame(self, path, staging, sdk_folder):
+        image_format = getattr(self, "image_format", "PNG")
+        filename = "frame." + IMAGE_FORMATS[image_format][1]
+        source = staging / filename
+        # A failed save must never reuse a frame left by an earlier request.
+        source.unlink(missing_ok=True)
+        self.send("tv_SaveDisplay", sdk_folder + "/" + filename, handle_string=False)
+        check_image(source, image_format)
+        shutil.move(str(source), str(path))
 
     def restore(self, state, layers):
         actions = [("visibility " + str(x["id"]), lambda x=x:
@@ -184,6 +234,17 @@ class TVPaint:
                 action()
             except Exception as exc:
                 errors.append(f"{label}: {exc}")
+        self._export_active = False
+        self.layer_visibility = {}
+        self._rendered_frames = {}
+        directory = getattr(self, "_render_directory", None)
+        if directory is not None:
+            try:
+                directory.cleanup()
+            except OSError as exc:
+                errors.append(f"temporary render files: {exc}")
+            finally:
+                self._render_directory = None
         return errors
 
 
@@ -210,7 +271,12 @@ def check_image(path, image_format):
 
 def file_hash(path):
     with Path(path).open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha256(stream.read()).hexdigest()
+        if hasattr(hashlib, "file_digest"):
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+        return digest.hexdigest()
 
 
 def export(api, output, cancel=None, progress=lambda text: None, *, options=None,
@@ -284,10 +350,15 @@ def export(api, output, cancel=None, progress=lambda text: None, *, options=None
     rendered = 0
     render_started = started
     state = api.snapshot()
+    last_checkpoint = started
+    checkpoint_frames = 0
 
     def record():
+        nonlocal last_checkpoint, checkpoint_frames
         manifest["elapsed_seconds"] = time.monotonic() - started
         atomic_json(manifest_path, manifest, hidden=True)
+        last_checkpoint = time.monotonic()
+        checkpoint_frames = 0
 
     def interrupted():
         if cancel and cancel.is_set():
@@ -313,8 +384,9 @@ def export(api, output, cancel=None, progress=lambda text: None, *, options=None
                 sample = Path(temp) / ("frame." + IMAGE_FORMATS[image_format][1])
                 for layer in task["layers"]:
                     api.activate(layer)
-                    for relative, (entry_layer, frame) in expected_files.items():
-                        if entry_layer["id"] != layer["id"] or relative not in old_files:
+                    for frame in range(task["options"]["first"], task["options"]["last"] + 1):
+                        relative = str(frame_path(output, layer, frame, task["options"]).relative_to(output))
+                        if relative not in old_files:
                             continue
                         interrupted()
                         target = output / relative
@@ -346,7 +418,8 @@ def export(api, output, cancel=None, progress=lambda text: None, *, options=None
                 relative = str(path.relative_to(output))
                 if relative in manifest["files"]:
                     continue
-                # Commit the PNG only after validation; checkpoint each frame.
+                # Commit only validated images. Resume also verifies any images
+                # written since the last checkpoint after a crash.
                 descriptor, temporary = tempfile.mkstemp(prefix=".tvpe_", suffix=".partial." + IMAGE_FORMATS[image_format][1], dir=folder)
                 os.close(descriptor)
                 staging = Path(temporary)
@@ -364,7 +437,9 @@ def export(api, output, cancel=None, progress=lambda text: None, *, options=None
                 layer["frames_written"] += 1
                 completed += 1
                 rendered += 1
-                record()
+                checkpoint_frames += 1
+                if checkpoint_frames >= 128 or time.monotonic() - last_checkpoint >= 1.0:
+                    record()
                 notify("Exporting", layer, frame)
         manifest["status"] = "complete"
     except BaseException as exc:

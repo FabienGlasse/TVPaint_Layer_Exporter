@@ -46,6 +46,68 @@ class FakeTVPaint:
 
 
 class ExportTests(unittest.TestCase):
+    def test_native_batches_preserve_frame_numbers_and_clear_between_layers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            api = TVPaint.__new__(TVPaint)
+            api.frame_offset = 1
+            api._batch_limit = 8
+            api.scene_layer_ids = [3, 4]
+            visibility, selected, saves = [], [], []
+            api.layer_visibility = {3: True, 4: True}
+            api.g = SimpleNamespace(tv_layer_image=lambda frame: None,
+                                    tv_layer_set=selected.append,
+                                    tv_layer_display_set=lambda key, value: visibility.append((key, value)))
+
+            def send(command, *args, **kwargs):
+                if command == "tv_SaveSequence":
+                    filename, first, last = args
+                    saves.append((first, last))
+                    for index, frame in enumerate(range(first, last + 1)):
+                        target = Path(filename.replace("000000", f"{index:06d}"))
+                        target.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(30) + bytes([selected[-1], frame]))
+                return "all" if command == "tv_Display" else ""
+
+            api.send = send
+            state = dict(layer=4, frame=0, background="none", save="png", alpha="nopremultiply")
+            api.prepare(state, {"first": 7, "last": 10, "combine": True})
+            api.activate(dict(id=3, source_ids=[3]))
+            api.render(7, Path(tmp)/"first.png")
+            scratch = api._render_folder
+            api.render(8, Path(tmp)/"second.png")
+            self.assertEqual(saves, [(6, 7)])
+            api.render(10, Path(tmp)/"last.png")
+            self.assertEqual((Path(tmp)/"last.png").read_bytes()[-2:], bytes([3, 9]))
+            api.activate(dict(id=4, source_ids=[4]))
+            api.render(7, Path(tmp)/"other.png")
+            self.assertEqual((Path(tmp)/"other.png").read_bytes()[-2:], bytes([4, 6]))
+            self.assertEqual(visibility, [(4, False), (3, False), (4, True)])
+            self.assertEqual(api.restore(state, [dict(id=3, visible=True), dict(id=4, visible=True)]), [])
+            self.assertFalse(scratch.exists())
+
+    def test_native_save_failure_does_not_reuse_a_cached_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            api = TVPaint.__new__(TVPaint)
+            api.g = SimpleNamespace(tv_layer_image=lambda frame: None, tv_layer_set=lambda key: None,
+                                    tv_layer_display_set=lambda key, value: None)
+            calls = []
+            def send(command, *args, **kwargs):
+                if command == "tv_SaveSequence":
+                    calls.append(command)
+                    if len(calls) == 1:
+                        Path(args[0]).write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(30))
+                return "current"
+            api.send = send
+            state = dict(layer=3, frame=0, background="none", save="png", alpha="nopremultiply")
+            api.prepare(state, {"last": 9})
+            api.activate(dict(id=3))
+            api.render(7, Path(tmp)/"first.png")
+            scratch = api._render_folder
+            with self.assertRaisesRegex(RuntimeError, "did not write"):
+                api.render(8, Path(tmp)/"missing.png")
+            self.assertFalse((Path(tmp)/"missing.png").exists())
+            api.restore(state, [])
+            self.assertFalse(scratch.exists())
+
     def test_sdk_path_unquoted_and_final_name_preserved(self):
         with tempfile.TemporaryDirectory() as tmp:
             api = TVPaint.__new__(TVPaint)

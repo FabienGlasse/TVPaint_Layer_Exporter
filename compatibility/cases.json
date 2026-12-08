@@ -1,0 +1,7 @@
+[
+  {"id":"auto","options":{"first":1,"last":3}},
+  {"id":"colours","options":{"first":1,"last":3,"colour_mode":true}},
+  {"id":"combined","layers":["Cleanup","Colour flats"],"options":{"first":1,"last":3,"combine":true,"sequence_name":"Character"}},
+  {"id":"custom-flat","options":{"first":1,"last":3,"colour_mode":true,"custom_names":["Highlights","Character","Shadows","Environment"],"layer_folders":false,"prefix":"SH010","numbering":1001,"padding":4}},
+  {"id":"range-prefixes","options":{"first":2,"last":3,"prefix":"SH010","folder_prefix":"COMP","numbering":1001,"padding":4}}
+]

@@ -7,6 +7,7 @@ import os
 import queue
 import re
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk, filedialog
 from datetime import datetime
@@ -145,7 +146,7 @@ class ExporterWindow:
         self.help_button.configure(width=3)
         self.help_button.pack(side="right", padx=(14, 8))
         self.mode_buttons = {}
-        for label, mode in (("AUTO", "Auto Mode"), ("MANUAL", "Manual Mode"), ("LAYER COLORS", "Colour Mode")):
+        for label, mode in (("AUTO", "Auto Mode"), ("LAYER COLORS", "Colour Mode"), ("MANUAL", "Manual Mode")):
             button = self.button(buttons, label, lambda value=mode: self.choose_mode(value))
             button.pack(side="left", padx=(0, 5))
             self.mode_buttons[mode] = button
@@ -964,11 +965,21 @@ class ExporterWindow:
         except OSError:
             self.notice.set("Preferences could not be saved; this export can still continue.")
         expected = self.info
+        last_progress = 0.0
+        last_phase = None
+
+        def show_progress(value):
+            nonlocal last_progress, last_phase
+            now = time.monotonic()
+            if value["phase"] != last_phase or value["completed"] == value["total"] or now - last_progress >= 0.1:
+                self.events.put(("progress", value))
+                last_progress, last_phase = now, value["phase"]
+
         def worker():
             try:
                 export(TVPaint(), output, self.cancel, options=options, resume=resume, expected=expected,
                        reuse_folder=manual, overwrite=overwrite,
-                       on_progress=lambda value: self.events.put(("progress", value)))
+                       on_progress=show_progress)
                 self.events.put(("finished", "Export complete."))
             except Exception as exc:
                 self.events.put(("finished", str(exc)))

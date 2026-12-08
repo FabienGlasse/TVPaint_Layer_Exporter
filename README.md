@@ -43,4 +43,6 @@ Each selected layer normally gets its own sequence folder. You can also combine 
 
 The exporter source is in [exporter](exporter); the guided and conventional installers are in [packaging](packaging). See [Building and testing](BUILDING.md) for the test commands and package build. The source checkout is for development; freelancers should use a release package.
 
+For deployment checks on TVPaint 12.1.0, the separate **Compatibility** ZIP on the release page includes a sample scene, TVPaint 11 reference exports, a local comparison runner and visual checks. Its [instructions](compatibility/README.md) explain how to record disparities and return the evidence.
+
 Created by Fabien Glasse. See [copyright and use](COPYRIGHT.md) and [third-party components](THIRD_PARTY.md).

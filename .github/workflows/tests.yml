@@ -18,3 +18,5 @@ jobs:
       - name: Installer and uninstaller logic
         working-directory: packaging
         run: python -m unittest test_setup_steps test_uninstall test_component_cleanup
+      - name: Compatibility comparisons and evidence reports
+        run: python -m unittest discover -s compatibility -p 'test_*.py'

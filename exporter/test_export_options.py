@@ -11,6 +11,23 @@ from test_export_layers import FakeTVPaint
 
 
 class ExportOptionsTests(unittest.TestCase):
+    def test_resume_recovers_multiple_frames_since_batched_checkpoint(self):
+        from export_options import atomic_json
+        checkpoints = []
+        def save(path, data, **kwargs):
+            checkpoints.append(json.loads(json.dumps(data)))
+            return atomic_json(path, data, **kwargs)
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)/"out"
+            with patch("export_layers.atomic_json", side_effect=save):
+                export(FakeTVPaint(), output)
+            images = {path: path.read_bytes() for path in output.rglob("*.png")}
+            self.assertLess(len(checkpoints), len(images))
+            atomic_json(output/"export_manifest.json", checkpoints[0], hidden=True)
+            export(FakeTVPaint(), output, resume=True)
+            self.assertEqual(images, {path: path.read_bytes() for path in output.rglob("*.png")})
+            self.assertEqual(len(json.loads((output/"export_manifest.json").read_text())["files"]), 6)
+
     def test_custom_colour_sequence_names_survive_resume(self):
         from test_colours import ColourScene
         with tempfile.TemporaryDirectory() as tmp:

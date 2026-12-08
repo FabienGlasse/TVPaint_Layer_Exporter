@@ -194,7 +194,7 @@ class GuiTests(unittest.TestCase):
         ui.parent.set(self.tmp.name)
         ui.choose_mode('Colour Mode')
         self.assertEqual([str(button['text']) for button in ui.mode_buttons.values()],
-                         ['AUTO', 'MANUAL', 'LAYER COLORS'])
+                         ['AUTO', 'LAYER COLORS', 'MANUAL'])
         for mode, button in ui.mode_buttons.items():
             self.assertEqual(str(button['style']), 'ActiveMode.TButton' if mode == 'Colour Mode' else 'TButton')
         self.assertEqual(ui.options().layer_ids, [3, 4])
