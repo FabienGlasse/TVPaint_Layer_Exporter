@@ -15,7 +15,9 @@ class UpdaterTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.base = Path(self.temporary.name)
+        # The real launcher supplies a resolved installation path. Windows CI
+        # may spell TEMP with an 8.3 alias; use the same canonical path here.
+        self.base = Path(self.temporary.name).resolve()
         self.root = self.base / 'app'
         self.root.mkdir()
         self.payload = {name: b'new application file' for name in updater.PAYLOAD_FILES}
